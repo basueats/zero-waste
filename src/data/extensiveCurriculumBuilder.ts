@@ -67,6 +67,54 @@ export interface BuiltResourceItem {
   size: string;
 }
 
+export interface ChefInteractiveChallenge {
+  id: string;
+  triggerPercent: number;
+  badgeLabel: 'Bin or Bank?' | 'Pass Check' | 'Kitchen Call' | 'Shift Rescue';
+  prompt: string;
+  scenarioContext: string;
+  options: string[];
+  correctIndex: number;
+  chefFeedbackRight: string;
+  chefFeedbackWrong: string;
+  xpReward: number;
+}
+
+export interface ChefFlashcard {
+  id: string;
+  frontTag: string;
+  frontPrompt: string;
+  backAnswer: string;
+  proTip: string;
+}
+
+export interface SaveOrScrapCard {
+  id: string;
+  itemName: string;
+  kitchenSituation: string;
+  correctCall: 'bank' | 'scrap';
+  chefVerdict: string;
+}
+
+export interface MicroLessonBundle {
+  id: string;
+  parentChapterNumber: number;
+  parentChapterTitle: string;
+  partIndex: number; // 1..4
+  partLabel: string;
+  episodeTitle: string;
+  chefHook: string;
+  durationSeconds: number; // Strictly 120–175 seconds (2m 00s – 2m 55s)
+  slides: BuiltSlideSpec[];
+  resources: BuiltResourceItem[];
+  transcript: BuiltNarrationLine[];
+  studyMaterial: ChapterStudyMaterial;
+  challenges: ChefInteractiveChallenge[];
+  flashcards: ChefFlashcard[];
+  saveOrScrapDeck: SaveOrScrapCard[];
+  tonightShiftMoves: string[];
+}
+
 export interface BuiltLectureBundle {
   durationSeconds: number;
   slides: BuiltSlideSpec[];
@@ -117,7 +165,46 @@ function formatTs(totalSecs: number): string {
 
 function estimateLineSeconds(text: string): number {
   const words = text.trim().split(/\s+/).filter(Boolean).length;
-  return Math.max(3.0, words / 2.15);
+  return Math.max(3.5, words / 2.25);
+}
+
+function cleanText(raw: string): string {
+  return raw
+    .replace(/\[hl\]|\[\/hl\]/g, '')
+    .replace(/💛\s*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function shortTopicFromTitle(title: string): string {
+  const stripped = title.replace(/^\d+\.\s*/, '').trim();
+  const colonSplit = stripped.split(':')[0].trim();
+  return colonSplit.length > 42 ? `${colonSplit.slice(0, 40).trim()}…` : colonSplit;
+}
+
+function trimSentence(text: string, maxChars: number): string {
+  const cleaned = cleanText(text);
+  if (cleaned.length <= maxChars) return cleaned;
+  const cut = cleaned.slice(0, maxChars);
+  const lastPeriod = cut.lastIndexOf('.');
+  if (lastPeriod > maxChars * 0.55) {
+    return cut.slice(0, lastPeriod + 1);
+  }
+  const lastSpace = cut.lastIndexOf(' ');
+  return `${cut.slice(0, lastSpace > 0 ? lastSpace : maxChars).trim()}…`;
+}
+
+// Deterministic shuffle of 3 options so correct answer isn't always Option A
+function arrangeThreeOptions(
+  correct: string,
+  wrongA: string,
+  wrongB: string,
+  seedNum: number
+): { options: string[]; correctIndex: number } {
+  const slot = Math.abs(seedNum) % 3;
+  if (slot === 0) return { options: [correct, wrongA, wrongB], correctIndex: 0 };
+  if (slot === 1) return { options: [wrongA, correct, wrongB], correctIndex: 1 };
+  return { options: [wrongA, wrongB, correct], correctIndex: 2 };
 }
 
 // Track used indices across chapters so every chapter explores unique dishes & byproducts first
@@ -128,7 +215,6 @@ function pickChapterRecipes(keywords: string[], count: number) {
   const matches: Array<{ idx: number; item: (typeof surplusRecipes)[number] }> = [];
   const lowerKws = keywords.map((k) => k.toLowerCase());
 
-  // Pass 1: Unused keyword matches
   for (let i = 0; i < surplusRecipes.length && matches.length < count; i++) {
     if (usedRecipeIndices.has(i)) continue;
     const r = surplusRecipes[i];
@@ -139,14 +225,12 @@ function pickChapterRecipes(keywords: string[], count: number) {
     }
   }
 
-  // Pass 2: Any unused recipes in library
   for (let i = 0; i < surplusRecipes.length && matches.length < count; i++) {
     if (usedRecipeIndices.has(i)) continue;
     matches.push({ idx: i, item: surplusRecipes[i] });
     usedRecipeIndices.add(i);
   }
 
-  // Pass 3: Deterministic wrap if entire 500 library was already walked
   let cursor = (keywords.join('').length * 17) % surplusRecipes.length;
   while (matches.length < count && surplusRecipes.length > 0) {
     matches.push({ idx: cursor, item: surplusRecipes[cursor] });
@@ -185,226 +269,74 @@ function pickChapterByproducts(keywords: string[], count: number) {
   return matches.map((m) => m.item);
 }
 
-export function buildExtensiveChapter(config: ChapterSeedConfig): BuiltLectureBundle {
-  const chapterRecipes = pickChapterRecipes(config.focusKeywords, 42);
-  const chapterByproducts = pickChapterByproducts(config.focusKeywords, 42);
+function buildTimedTranscript(
+  rawLines: Array<{ slideIndex: number; text: string }>,
+  targetSeconds: number,
+  maxSlideIdx: number
+): BuiltNarrationLine[] {
+  const cleanedLines = rawLines
+    .map((l) => ({
+      slideIndex: Math.min(maxSlideIdx, Math.max(0, l.slideIndex)),
+      text: l.text.replace(/\s+/g, ' ').trim(),
+    }))
+    .filter((l) => l.text.length > 0);
 
-  // Build 10 rich visual slides per chapter (4 core theory slides + 5 kitchen formulation lab slides + 1 wrap/HACCP slide)
-  const slides: BuiltSlideSpec[] = [];
-
-  for (let i = 0; i < 4; i++) {
-    const cs = config.coreSlides[i] || config.coreSlides[0];
-    slides.push({
-      id: `${config.id}-slide-${i + 1}`,
-      slideNumber: i + 1,
-      title: cs.title,
-      conceptTag: cs.conceptTag,
-      bullets: cs.bullets,
-      visualImage: config.heroImages[i % config.heroImages.length],
-      visualCaption: cs.visualCaption,
-      keyMetricOrFormula: {
-        label: cs.metricLabel,
-        value: cs.metricValue,
-        subtext: cs.metricSubtext,
-      },
-    });
-  }
-
-  // Slides 5..9: Dedicated Culinary Lab Case-Studies grounded in verified recipe & byproduct photography
-  for (let s = 0; s < 5; s++) {
-    const r1 = chapterRecipes[s * 2] || chapterRecipes[0];
-    const r2 = chapterRecipes[s * 2 + 1] || chapterRecipes[1] || r1;
-    const bp = chapterByproducts[s] || chapterByproducts[0];
-    slides.push({
-      id: `${config.id}-slide-${5 + s}`,
-      slideNumber: 5 + s,
-      title: `Kitchen Lab ${s + 1}: ${bp.name.split('(')[0].trim()} & ${r1.title.replace(/^Dr\.\s*Chef\s*Basu’s\s*/i, '').slice(0, 48)}`,
-      conceptTag: `Practical Protocol · ${config.issueRange}`,
-      bullets: [
-        `💛 [hl]Primary Biomass Stream:[/hl] ${bp.name} — ${bp.weightWasteStatistic}`,
-        `💛 [hl]Harvestable Fractions:[/hl] ${bp.potentialByproducts.join(', ')}.`,
-        `💛 [hl]Scientific Mechanism:[/hl] ${bp.scientificMechanism}`,
-        `💛 [hl]Master Formulation 1:[/hl] ${r1.title} (Yield: ${r1.yieldAmount}, Method: ${r1.cookTime}).`,
-        `💛 [hl]Secondary Sink 2:[/hl] ${r2.title} — ${r2.scientificNote}`,
-      ],
-      visualImage: r1.image || bp.image || config.heroImages[4],
-      visualCaption: `Figure ${5 + s}: Commercial transformation of ${bp.name.split('(')[0].trim()} trims into ${r1.category} output.`,
-      keyMetricOrFormula: {
-        label: `Lab ${s + 1} Conversion Yield`,
-        value: r1.yieldAmount,
-        subtext: bp.easyTip.slice(0, 78),
-      },
-    });
-  }
-
-  // Slide 10: Executive HACCP, Financial ROI & Exam Readiness Wrap
-  const wrapControl = config.controlMatrix[0];
-  slides.push({
-    id: `${config.id}-slide-10`,
-    slideNumber: 10,
-    title: `Station HACCP Verification, Cost Control & Quiz Readiness`,
-    conceptTag: `Executive Audit Summary · Ch ${config.chapterNumber}`,
-    bullets: [
-      `💛 [hl]Critical Parameter Lock:[/hl] ${wrapControl ? `${wrapControl.parameter} maintained at ${wrapControl.targetRange}` : 'Maintain digital pH and thermal logs per shift.'}`,
-      `💛 [hl]Standard Operating Checklist:[/hl] ${config.sopChecklist[0] || 'Tare-weigh trim bins before service handoff.'}`,
-      `💛 [hl]Verification Protocol:[/hl] ${config.sopChecklist[1] || 'Label batch date, AP cost allocation, and chef initials on every vessel.'}`,
-      `💛 [hl]Assessment Milestone:[/hl] Complete both chapters in Section ${config.sectionNumber}, then score ≥ 37% on the 10-question Section Exam.`,
-    ],
-    visualImage: config.heroImages[4] || config.heroImages[0],
-    visualCaption: `Figure 10: Chapter ${config.chapterNumber} end-of-shift verification and cost variance closeout.`,
-    keyMetricOrFormula: {
-      label: 'Chapter Passing Threshold',
-      value: '≥ 37% Quiz',
-      subtext: `Complete Section ${config.sectionNumber} assessment to unlock next chapters`,
-    },
-  });
-
-  // Build Extensive Spoken Script matching exact targetSeconds at 2.15 words/sec
-  const rawLines: Array<{ slideIndex: number; text: string }> = [];
-
-  const pushSentence = (slideIndex: number, text: string) => {
-    const cleaned = text.replace(/\s+/g, ' ').trim();
-    if (cleaned.length > 0) {
-      rawLines.push({ slideIndex: Math.min(9, Math.max(0, slideIndex)), text: cleaned });
-    }
-  };
-
-  // 1. Opening + Core Theory Slides (Slides 0..3)
-  config.coreNarrationBlocks.forEach((block) => {
-    block.paragraphs.forEach((p) => {
-      pushSentence(block.slideIndex, p);
-    });
-  });
-
-  // 2. Deep Theory Module Reading Walk-Throughs (Distributed across Slides 0..3)
-  config.theoryModules.forEach((mod, mIdx) => {
-    const sIdx = Math.min(3, mIdx);
-    pushSentence(
-      sIdx,
-      `Let us examine ${mod.heading} in quantitative detail. ${mod.content}`
-    );
-    if (mod.formulaTitle && mod.formulaEquation) {
-      pushSentence(
-        sIdx,
-        `Record the governing kitchen formula for ${mod.formulaTitle}: ${mod.formulaEquation}. ${mod.safetyNote || 'Always document baseline measurements on your station clipboard before heat or fermentation begins.'}`
-      );
-    }
-  });
-
-  // 3. Control Matrix Parameter Audit Walkthrough (Slide 3 & Slide 9)
-  config.controlMatrix.forEach((cm, cIdx) => {
-    pushSentence(
-      cIdx % 2 === 0 ? 3 : 9,
-      `For critical control parameter ${cm.parameter}, your culinary station must maintain ${cm.targetRange}, verified using ${cm.measurementTool}. If readings drift outside specification, immediately execute corrective action: ${cm.correctiveAction}`
-    );
-  });
-
-  // 4. Deep Culinary Lab Formulations & Byproduct Seminar Walkthroughs (Slides 4..8)
-  // Keep adding rich unique recipe + byproduct seminar segments until spoken duration matches config.targetSeconds
-  let accumulatedSecs = rawLines.reduce((sum, l) => sum + estimateLineSeconds(l.text), 0);
-  const maxPairs = Math.max(chapterRecipes.length, chapterByproducts.length);
-
-  for (let k = 0; k < maxPairs && accumulatedSecs < config.targetSeconds - 180; k++) {
-    const slideIdx = 4 + (k % 5); // Cycles cleanly across Slides 5..9 (0-indexed 4..8)
-    const bp = chapterByproducts[k % chapterByproducts.length];
-    const rec = chapterRecipes[k % chapterRecipes.length];
-
-    const ingList = rec.ingredients
-      .slice(0, 4)
-      .map((ing) => `${ing.amount} of ${ing.item}`)
-      .join(', ');
-
-    const bpIntro = `In culinary lab case study number ${k + 1}, we evaluate ${bp.name}. ${bp.weightWasteStatistic} Instead of discarding ${bp.potentialByproducts.join(', ')}, remember the core mechanism: ${bp.scientificMechanism} As an immediate brigade application, ${bp.easyTip}`;
-    pushSentence(slideIdx, bpIntro);
-    accumulatedSecs += estimateLineSeconds(bpIntro);
-    if (accumulatedSecs >= config.targetSeconds - 160) break;
-
-    const recIntro = `Applying this principle directly on the line, prepare ${rec.title} under category ${rec.category}. Assemble your mise-en-place with ${ingList}, targeting a full batch yield of ${rec.yieldAmount} in ${rec.prepTime} active preparation and ${rec.cookTime} processing.`;
-    pushSentence(slideIdx, recIntro);
-    accumulatedSecs += estimateLineSeconds(recIntro);
-    if (accumulatedSecs >= config.targetSeconds - 140) break;
-
-    for (let stIdx = 0; stIdx < rec.method.length && accumulatedSecs < config.targetSeconds - 110; stIdx++) {
-      const stepText = `Production step ${rec.method[stIdx]}`;
-      pushSentence(slideIdx, stepText);
-      accumulatedSecs += estimateLineSeconds(stepText);
-    }
-
-    if (accumulatedSecs < config.targetSeconds - 90) {
-      const chefLine = `${rec.chefTips} Biochemically verify why this holds together: ${rec.scientificNote} Record recovered trim weight into the daily station tare sheet at the close of shift.`;
-      pushSentence(slideIdx, chefLine);
-      accumulatedSecs += estimateLineSeconds(chefLine);
-    }
-
-    if (accumulatedSecs < config.targetSeconds - 75 && bp.culinaryApplications.length > 0) {
-      const appLine = `Beyond the primary dish, deploy these four secondary sinks for ${bp.name.split('(')[0].trim()}: ${bp.culinaryApplications.join('. ')}.`;
-      pushSentence(slideIdx, appLine);
-      accumulatedSecs += estimateLineSeconds(appLine);
-    }
-  }
-
-  // 5. SOP Checklist & Closing Synthesis (Slide 9)
-  for (let sIdx = 0; sIdx < config.sopChecklist.length && accumulatedSecs < config.targetSeconds - 22; sIdx++) {
-    const line = `Standard operating procedure checkpoint ${sIdx + 1} for ${config.title}: ${config.sopChecklist[sIdx]}`;
-    pushSentence(9, line);
-    accumulatedSecs += estimateLineSeconds(line);
-  }
-
-  // Fine-tune exact closing remarks so final sum aligns accurately to targetSeconds
-  const closingBlocks = [
-    `Before wrapping Chapter ${config.chapterNumber}, review every numerical benchmark inside the Study Guide tab below the video canvas, including critical temperatures, brine concentrations, and mass-balance yield equations.`,
-    `Print or download the complete station manual from the resources menu so your brigade can cross-check tare weights, enzymatic holding ranges, and label timestamps during peak service.`,
-    `Make sure both chapters in Section ${config.sectionNumber} are reviewed in full, then launch the ten-question Section Assessment quiz where thirty-seven percent or higher unlocks the next stage of your diploma journey.`,
-  ];
-  for (const cb of closingBlocks) {
-    pushSentence(9, cb);
-    accumulatedSecs += estimateLineSeconds(cb);
-  }
-
-  // Normalize exact cumulative timestamps so transcript end aligns seamlessly with exact durationSeconds
-  const rawTotal = Math.max(1, accumulatedSecs);
-  const scaleFactor = config.targetSeconds / rawTotal;
+  const rawTotal = Math.max(
+    1,
+    cleanedLines.reduce((sum, l) => sum + estimateLineSeconds(l.text), 0)
+  );
+  const scaleFactor = targetSeconds / rawTotal;
   const transcript: BuiltNarrationLine[] = [];
   let cursor = 0;
 
-  for (let i = 0; i < rawLines.length; i++) {
-    const l = rawLines[i];
-    const lineDur = estimateLineSeconds(l.text) * scaleFactor;
+  for (const line of cleanedLines) {
+    const dur = estimateLineSeconds(line.text) * scaleFactor;
     transcript.push({
       timestamp: formatTs(cursor),
       seconds: Math.round(cursor),
       speaker: 'Dr. Chef Supritam Basu',
-      text: l.text,
-      slideIndex: l.slideIndex,
+      text: line.text,
+      slideIndex: line.slideIndex,
     });
-    cursor += lineDur;
+    cursor += dur;
   }
 
-  // Resources for this chapter
+  return transcript;
+}
+
+/**
+ * Splits every chapter into 4 punchy, zero-fluff 2–3 minute interactive chef micro-lessons
+ * (averaging ~2m 25s each) complete with mid-video "Chef's Call" challenges,
+ * flip flashcards, and rapid-fire Save-or-Scrap kitchen drills.
+ */
+export function buildMicroLessonsForChapter(config: ChapterSeedConfig): MicroLessonBundle[] {
+  const chapterRecipes = pickChapterRecipes(config.focusKeywords, 8);
+  const chapterByproducts = pickChapterByproducts(config.focusKeywords, 6);
+
   const slug = config.id.replace(/[^a-z0-9]+/gi, '_');
-  const resources: BuiltResourceItem[] = [
+  const shortTopic = shortTopicFromTitle(config.title);
+  const sharedResources: BuiltResourceItem[] = [
     {
       id: `${config.id}-res-1`,
-      title: `Chapter ${config.chapterNumber} Master Study Manual & Field SOPs (${config.issueRange}).pdf`,
-      filename: `Ch${config.chapterNumber}_${slug}_Study_Manual.pdf`,
-      size: '2.45 MB',
+      title: `Ch ${config.chapterNumber} Chef Pocket SOP & Line Sheet (${config.issueRange}).pdf`,
+      filename: `Ch${config.chapterNumber}_${slug}_Chef_Pocket_SOP.pdf`,
+      size: '1.45 MB',
     },
     {
       id: `${config.id}-res-2`,
-      title: `Chapter ${config.chapterNumber} Station Control Log & Formula Worksheet.xlsx`,
+      title: `Ch ${config.chapterNumber} Station Control Log & Yield Worksheet.xlsx`,
       filename: `Ch${config.chapterNumber}_Station_Control_Log.xlsx`,
-      size: '1.18 MB',
+      size: '840 KB',
     },
     {
       id: `${config.id}-res-3`,
-      title: `Chapter ${config.chapterNumber} Worked Byproduct Formulations Pack.pdf`,
-      filename: `Ch${config.chapterNumber}_ZeroWaste_Formulations.pdf`,
-      size: '1.84 MB',
+      title: `Ch ${config.chapterNumber} Scrap-to-Menu Formulation Cards.pdf`,
+      filename: `Ch${config.chapterNumber}_ZeroWaste_Cards.pdf`,
+      size: '1.22 MB',
     },
   ];
 
-  // Study Material object
-  const studyMaterial: ChapterStudyMaterial = {
+  const sharedStudyMaterial: ChapterStudyMaterial = {
     issueCoverage: config.issueRange,
     executiveOverview: config.executiveOverview,
     learningObjectives: config.learningObjectives,
@@ -422,11 +354,687 @@ export function buildExtensiveChapter(config: ChapterSeedConfig): BuiltLectureBu
     })),
   };
 
+  const cs0 = config.coreSlides[0];
+  const cs1 = config.coreSlides[1] || cs0;
+  const cs2 = config.coreSlides[2] || cs1;
+  const cs3 = config.coreSlides[3] || cs2;
+
+  const tm0 = config.theoryModules[0];
+  const tm1 = config.theoryModules[1] || tm0;
+  const tm2 = config.theoryModules[2] || tm1;
+  const tm3 = config.theoryModules[3] || tm2;
+
+  const cm0 = config.controlMatrix[0];
+  const cm1 = config.controlMatrix[1] || cm0;
+  const cm2 = config.controlMatrix[2] || cm1;
+  const cm3 = config.controlMatrix[3] || cm2;
+
+  const bp0 = chapterByproducts[0];
+  const bp1 = chapterByproducts[1] || bp0;
+  const bp2 = chapterByproducts[2] || bp1;
+
+  const r0 = chapterRecipes[0];
+  const r1 = chapterRecipes[1] || r0;
+  const r2 = chapterRecipes[2] || r1;
+  const r3 = chapterRecipes[3] || r2;
+
+  const bp0Short = bp0.name.split('(')[0].trim();
+  const bp1Short = bp1.name.split('(')[0].trim();
+  const bp2Short = bp2.name.split('(')[0].trim();
+  const r0Short = r0.title.replace(/^Dr\.\s*Chef\s*Basu’s\s*/i, '').trim();
+  const r1Short = r1.title.replace(/^Dr\.\s*Chef\s*Basu’s\s*/i, '').trim();
+
+  // Helper to build a fun 3-card Save-or-Scrap deck unique per part
+  const makeSaveOrScrap = (partNum: number): SaveOrScrapCard[] => {
+    const firstBp = partNum % 2 === 1 ? bp0 : bp1;
+    const secondBp = partNum % 2 === 1 ? bp2 : bp0;
+    const firstRec = partNum % 2 === 1 ? r0 : r1;
+    const secondRec = partNum % 2 === 1 ? r2 : r3;
+    const rejectScenarios = [
+      {
+        itemName: 'Floor-Dropped Prep Trim & Soiled Towel Mix',
+        kitchenSituation: 'Prep trim accidentally fell beside the dish pit and touched wet sanitizer rag.',
+        chefVerdict: 'Scrap to compost immediately! Zero-waste never compromises HACCP food safety.',
+      },
+      {
+        itemName: 'Unlabeled 6-Hour Room-Temp Trim Bin',
+        kitchenSituation: 'No day-dot, sitting above 18°C near the range since morning prep.',
+        chefVerdict: 'Scrap it, Chef! Unknown time-temperature exposure in the danger zone never goes back into service.',
+      },
+      {
+        itemName: 'Plastic-Film Contaminated Scrap Bucket',
+        kitchenSituation: 'Cling wrap shreds and parchment grease got tossed into the green veggie trim insert.',
+        chefVerdict: 'Scrap or discard contaminated layer — physical hazards ruin entire stock and dehydrator batches.',
+      },
+      {
+        itemName: 'Mold-Spotted Walk-In Cut Produce',
+        kitchenSituation: 'Soft produce at the back of the walk-in showing visible white surface fuzz.',
+        chefVerdict: 'Straight to compost! Catch it 48 hours earlier with strict FIFO day-dots next shift.',
+      },
+    ];
+    const reject = rejectScenarios[(config.chapterNumber + partNum) % rejectScenarios.length];
+
+    const cards: SaveOrScrapCard[] = [
+      {
+        id: `${config.id}-p${partNum}-sos-1`,
+        itemName: `${firstBp.name.split('(')[0].trim()} — ${firstBp.potentialByproducts[0] || 'Clean Prep Trim'}`,
+        kitchenSituation: `Clean, chilled trim isolated at prep (${firstBp.weightWasteStatistic}).`,
+        correctCall: 'bank',
+        chefVerdict: `Bank it! Turn it directly into ${firstRec.title.replace(/^Dr\.\s*Chef\s*Basu’s\s*/i, '')} (${firstRec.yieldAmount}). ${trimSentence(firstBp.easyTip, 110)}`,
+      },
+      {
+        id: `${config.id}-p${partNum}-sos-2`,
+        itemName: reject.itemName,
+        kitchenSituation: reject.kitchenSituation,
+        correctCall: 'scrap',
+        chefVerdict: reject.chefVerdict,
+      },
+      {
+        id: `${config.id}-p${partNum}-sos-3`,
+        itemName: `${secondBp.name.split('(')[0].trim()} — ${secondBp.potentialByproducts[1] || secondBp.potentialByproducts[0] || 'Secondary Trim'}`,
+        kitchenSituation: `Fresh shift trimmings held cleanly at 2°C in a labeled insert.`,
+        correctCall: 'bank',
+        chefVerdict: `Bank it! Great sink for ${secondRec.title.replace(/^Dr\.\s*Chef\s*Basu’s\s*/i, '')} — ${trimSentence(secondBp.scientificMechanism, 105)}`,
+      },
+    ];
+    return cards;
+  };
+
+  // =========================================================================
+  // EPISODE 1: QUICK HOOK & THE KITCHEN FIX (~2m 15s = 135s)
+  // =========================================================================
+  const p1Narration1 = config.coreNarrationBlocks[0]?.paragraphs[0]
+    || `Chef, let us cut straight to the chase on ${shortTopic}.`;
+  const p1Narration2 = config.coreNarrationBlocks[0]?.paragraphs[1]
+    || trimSentence(config.executiveOverview, 240);
+  const p1ChallengeOpts = arrangeThreeOptions(
+    `${cs0.metricValue} — ${trimSentence(cs0.metricSubtext, 70)}`,
+    `Wait until monthly inventory count and estimate trim weight by eye`,
+    `Toss all prep trimmings into one general black liner to save 30 seconds`,
+    config.chapterNumber * 3 + 1
+  );
+
+  const part1Duration = 135; // 2:15
+  const part1Slides: BuiltSlideSpec[] = [
+    {
+      id: `${config.id}-p1-s1`,
+      slideNumber: 1,
+      title: cs0.title,
+      conceptTag: `2-Min Quick Hit · Ch ${config.chapterNumber}.1`,
+      bullets: cs0.bullets.slice(0, 4),
+      visualImage: config.heroImages[0],
+      visualCaption: cs0.visualCaption,
+      keyMetricOrFormula: {
+        label: cs0.metricLabel,
+        value: cs0.metricValue,
+        subtext: cs0.metricSubtext,
+      },
+    },
+    {
+      id: `${config.id}-p1-s2`,
+      slideNumber: 2,
+      title: cs1.title,
+      conceptTag: `Line Execution · Ch ${config.chapterNumber}.1`,
+      bullets: cs1.bullets.slice(0, 4),
+      visualImage: config.heroImages[1],
+      visualCaption: cs1.visualCaption,
+      keyMetricOrFormula: {
+        label: cs1.metricLabel,
+        value: cs1.metricValue,
+        subtext: cs1.metricSubtext,
+      },
+    },
+  ];
+
+  const part1: MicroLessonBundle = {
+    id: `${config.id}-p1`,
+    parentChapterNumber: config.chapterNumber,
+    parentChapterTitle: config.title,
+    partIndex: 1,
+    partLabel: 'Quick Hit',
+    episodeTitle: `${config.chapterNumber}.1 ${cs0.title} — 2-Min Line Brief`,
+    chefHook: `No fluff: why ${shortTopic.toLowerCase()} leaks profit every shift and the fast fix on the pass.`,
+    durationSeconds: part1Duration,
+    slides: part1Slides,
+    resources: sharedResources,
+    transcript: buildTimedTranscript(
+      [
+        {
+          slideIndex: 0,
+          text: `Chef, two minutes on the clock — no boring theory, straight to what works on a live kitchen line. Today we are tackling ${shortTopic}.`,
+        },
+        {
+          slideIndex: 0,
+          text: trimSentence(p1Narration1, 250),
+        },
+        {
+          slideIndex: 0,
+          text: `Lock this benchmark onto your station clipboard: ${cs0.metricLabel} is ${cs0.metricValue}. ${cs0.metricSubtext}.`,
+        },
+        {
+          slideIndex: 0,
+          text: trimSentence(p1Narration2, 230),
+        },
+        {
+          slideIndex: 1,
+          text: `Now look at slide two: ${cs1.title}. Here is how fast-moving brigades actually execute this without slowing down prep.`,
+        },
+        {
+          slideIndex: 1,
+          text: `${cleanText(cs1.bullets[0] || '')} ${cleanText(cs1.bullets[1] || '')}`,
+        },
+        {
+          slideIndex: 1,
+          text: `${cleanText(cs1.bullets[2] || '')} Keep your target locked at ${cs1.metricValue} — ${cs1.metricSubtext}.`,
+        },
+        {
+          slideIndex: 1,
+          text: `That is your 2-minute brief done, Chef. Knock out the quick Chef's Call challenge, and let us jump straight into the station math in Part 2.`,
+        },
+      ],
+      part1Duration,
+      part1Slides.length - 1
+    ),
+    studyMaterial: sharedStudyMaterial,
+    challenges: [
+      {
+        id: `${config.id}-p1-ch1`,
+        triggerPercent: 0.52,
+        badgeLabel: 'Kitchen Call',
+        prompt: `You are running pre-shift briefing on "${shortTopic}". What is the exact kitchen standard you lock in for ${cs0.metricLabel}?`,
+        scenarioContext: `Dinner prep starts in 10 minutes — your commis wants the fast rule, not a textbook.`,
+        options: p1ChallengeOpts.options,
+        correctIndex: p1ChallengeOpts.correctIndex,
+        chefFeedbackRight: `Heard, Chef! Spot on — locking ${cs0.metricLabel} at ${cs0.metricValue} stops margin leaks on shift one.`,
+        chefFeedbackWrong: `Hold the pass, Chef! The real benchmark here is ${cs0.metricValue} (${cs0.metricSubtext}). Never eyeball it!`,
+        xpReward: 25,
+      },
+    ],
+    flashcards: [
+      {
+        id: `${config.id}-p1-fc1`,
+        frontTag: 'Key Benchmark',
+        frontPrompt: `What is the station target for ${cs0.metricLabel}?`,
+        backAnswer: `${cs0.metricValue}`,
+        proTip: cs0.metricSubtext,
+      },
+      {
+        id: `${config.id}-p1-fc2`,
+        frontTag: 'Line Rule',
+        frontPrompt: `What is the #1 kitchen execution focus in ${cs1.title}?`,
+        backAnswer: trimSentence(cs1.bullets[0] || config.learningObjectives[0], 140),
+        proTip: `Target speed/spec: ${cs1.metricValue}.`,
+      },
+      {
+        id: `${config.id}-p1-fc3`,
+        frontTag: 'Why It Pays',
+        frontPrompt: tm0 ? `Why does ${tm0.heading.replace(/^\d+\.\d+\s*/, '')} matter to food cost?` : 'Why track clean trims separately?',
+        backAnswer: trimSentence(tm0?.formulaEquation || tm0?.content || config.executiveOverview, 150),
+        proTip: tm0?.safetyNote || 'Keep clean trims strictly separate from general bin liners.',
+      },
+    ],
+    saveOrScrapDeck: makeSaveOrScrap(1),
+    tonightShiftMoves: [
+      cleanText(config.sopChecklist[0] || `Verify ${cs0.metricLabel} (${cs0.metricValue}) at start of shift.`),
+      cleanText(cs1.bullets[0] || `Brief your line cooks in 60 seconds on ${cs1.title}.`),
+      `Set up one clean dedicated stainless insert for ${bp0Short} trims before first ticket prints.`,
+    ],
+  };
+
+  // =========================================================================
+  // EPISODE 2: STATION MATH, SCIENCE & CONTROL NUMBERS (~2m 25s = 145s)
+  // =========================================================================
+  const part2Duration = 145; // 2:25
+  const p2ChallengeOpts = arrangeThreeOptions(
+    `${cm0.targetRange} (checked with ${cm0.measurementTool})`,
+    `Run by feel and only adjust if a guest sends the plate back`,
+    `Double the holding time and skip logging during busy Friday service`,
+    config.chapterNumber * 5 + 2
+  );
+
+  const part2Slides: BuiltSlideSpec[] = [
+    {
+      id: `${config.id}-p2-s1`,
+      slideNumber: 1,
+      title: cs2.title,
+      conceptTag: `Station Numbers · Ch ${config.chapterNumber}.2`,
+      bullets: cs2.bullets.slice(0, 4),
+      visualImage: config.heroImages[2],
+      visualCaption: cs2.visualCaption,
+      keyMetricOrFormula: {
+        label: cs2.metricLabel,
+        value: cs2.metricValue,
+        subtext: cs2.metricSubtext,
+      },
+    },
+    {
+      id: `${config.id}-p2-s2`,
+      slideNumber: 2,
+      title: cs3.title,
+      conceptTag: `Kitchen Controls · Ch ${config.chapterNumber}.2`,
+      bullets: [
+        ...cs3.bullets.slice(0, 2),
+        `💛 [hl]${cm0.parameter}:[/hl] ${cm0.targetRange} (${cm0.measurementTool}).`,
+        `💛 [hl]${cm1.parameter}:[/hl] ${cm1.targetRange} (${cm1.measurementTool}).`,
+      ],
+      visualImage: config.heroImages[3],
+      visualCaption: cs3.visualCaption,
+      keyMetricOrFormula: {
+        label: tm0?.formulaTitle || cs3.metricLabel,
+        value: cs3.metricValue,
+        subtext: tm0?.formulaEquation ? trimSentence(tm0.formulaEquation, 75) : cs3.metricSubtext,
+      },
+    },
+  ];
+
+  const part2: MicroLessonBundle = {
+    id: `${config.id}-p2`,
+    parentChapterNumber: config.chapterNumber,
+    parentChapterTitle: config.title,
+    partIndex: 2,
+    partLabel: 'Line Math',
+    episodeTitle: `${config.chapterNumber}.2 ${cs2.title} — Numbers That Matter`,
+    chefHook: `Skip the lecture: the exact formula, temp, and yield benchmark to keep on your station.`,
+    durationSeconds: part2Duration,
+    slides: part2Slides,
+    resources: sharedResources,
+    transcript: buildTimedTranscript(
+      [
+        {
+          slideIndex: 0,
+          text: `Welcome back, Chef. Two and a half minutes to nail the exact numbers behind ${cs2.title} — zero academic jargon, just usable line math.`,
+        },
+        {
+          slideIndex: 0,
+          text: `${cleanText(cs2.bullets[0] || '')} ${cleanText(cs2.bullets[1] || '')}`,
+        },
+        {
+          slideIndex: 0,
+          text: tm0?.formulaEquation
+            ? `Write this one formula on a piece of tape above your prep table: ${tm0.formulaTitle} equals ${tm0.formulaEquation}.`
+            : `Keep your eye on ${cs2.metricLabel}: ${cs2.metricValue}. ${cs2.metricSubtext}.`,
+        },
+        {
+          slideIndex: 0,
+          text: trimSentence(tm1?.content || cs2.bullets[2] || '', 220),
+        },
+        {
+          slideIndex: 1,
+          text: `Flip to slide two for your station control lock on ${cs3.title}.`,
+        },
+        {
+          slideIndex: 1,
+          text: `Control number one: ${cm0.parameter} stays locked at ${cm0.targetRange}, checked with ${cm0.measurementTool}.`,
+        },
+        {
+          slideIndex: 1,
+          text: `Control number two: ${cm1.parameter} holds at ${cm1.targetRange}. If it drifts, your instant fix is simple: ${cm1.correctiveAction}`,
+        },
+        {
+          slideIndex: 1,
+          text: `You now own the numbers, Chef. Up next in Part 3, we jump onto the cutting board and turn real scraps into menu-ready plates in under three minutes.`,
+        },
+      ],
+      part2Duration,
+      part2Slides.length - 1
+    ),
+    studyMaterial: sharedStudyMaterial,
+    challenges: [
+      {
+        id: `${config.id}-p2-ch1`,
+        triggerPercent: 0.54,
+        badgeLabel: 'Pass Check',
+        prompt: `Sous chef walks up to inspect "${cm0.parameter}". What target spec keeps your batch pass-ready?`,
+        scenarioContext: `Quick pass inspection mid-prep — hit the right spec before heat goes on.`,
+        options: p2ChallengeOpts.options,
+        correctIndex: p2ChallengeOpts.correctIndex,
+        chefFeedbackRight: `Yes, Chef! ${cm0.targetRange} verified via ${cm0.measurementTool} keeps yield and quality dead-consistent.`,
+        chefFeedbackWrong: `Watch the spec, Chef! Always hold ${cm0.parameter} at ${cm0.targetRange} using ${cm0.measurementTool}.`,
+        xpReward: 30,
+      },
+    ],
+    flashcards: [
+      {
+        id: `${config.id}-p2-fc1`,
+        frontTag: 'Station Control #1',
+        frontPrompt: `Target range & tool for ${cm0.parameter}?`,
+        backAnswer: `${cm0.targetRange} — Tool: ${cm0.measurementTool}`,
+        proTip: `If it drifts: ${cm0.correctiveAction}`,
+      },
+      {
+        id: `${config.id}-p2-fc2`,
+        frontTag: 'Station Control #2',
+        frontPrompt: `Target range & tool for ${cm1.parameter}?`,
+        backAnswer: `${cm1.targetRange} — Tool: ${cm1.measurementTool}`,
+        proTip: `If it drifts: ${cm1.correctiveAction}`,
+      },
+      {
+        id: `${config.id}-p2-fc3`,
+        frontTag: 'Quick Formula',
+        frontPrompt: tm0?.formulaTitle || `Key Metric: ${cs2.metricLabel}`,
+        backAnswer: tm0?.formulaEquation || `${cs2.metricValue} — ${cs2.metricSubtext}`,
+        proTip: `Also track ${cs3.metricLabel}: ${cs3.metricValue}.`,
+      },
+    ],
+    saveOrScrapDeck: makeSaveOrScrap(2),
+    tonightShiftMoves: [
+      `Check ${cm0.parameter} (${cm0.targetRange}) with ${cm0.measurementTool} before service.`,
+      `Verify ${cm1.parameter} (${cm1.targetRange}) on your prep checklist.`,
+      `Post the ${cs2.metricLabel} (${cs2.metricValue}) benchmark on the prep whiteboard.`,
+    ],
+  };
+
+  // =========================================================================
+  // EPISODE 3: LIVE SCRAP-TO-MENU KITCHEN LAB (~2m 45s = 165s)
+  // =========================================================================
+  const part3Duration = 165; // 2:45
+  const p3ChallengeOpts = arrangeThreeOptions(
+    `Bank it into ${r0Short} (${r0.yieldAmount}) — ${trimSentence(bp0.easyTip, 65)}`,
+    `Dump it straight into general waste — peels and trims have zero flavor`,
+    `Leave it uncovered at room temp until tomorrow's morning crew arrives`,
+    config.chapterNumber * 7 + 3
+  );
+
+  const part3Slides: BuiltSlideSpec[] = [
+    {
+      id: `${config.id}-p3-s1`,
+      slideNumber: 1,
+      title: `Line Build 1: ${bp0Short} → ${r0Short.slice(0, 42)}`,
+      conceptTag: `Scrap-to-Menu Lab · Ch ${config.chapterNumber}.3`,
+      bullets: [
+        `💛 [hl]What Usually Hits the Bin:[/hl] ${bp0.potentialByproducts.slice(0, 3).join(', ')} (${bp0.weightWasteStatistic}).`,
+        `💛 [hl]Why It Works:[/hl] ${trimSentence(bp0.scientificMechanism, 125)}`,
+        `💛 [hl]Fast Dish Output:[/hl] ${r0Short} · Yield ${r0.yieldAmount} (${r0.prepTime} prep).`,
+        `💛 [hl]Chef Shortcut:[/hl] ${trimSentence(bp0.easyTip, 115)}`,
+      ],
+      visualImage: r0.image || bp0.image || config.heroImages[4],
+      visualCaption: `Live transformation: ${bp0Short} trims converted into ${r0.category}.`,
+      keyMetricOrFormula: {
+        label: 'Recovered Batch Yield',
+        value: r0.yieldAmount,
+        subtext: `${r0.prepTime} active prep · ${r0.cookTime} finish`,
+      },
+    },
+    {
+      id: `${config.id}-p3-s2`,
+      slideNumber: 2,
+      title: `Line Build 2: ${bp1Short} → ${r1Short.slice(0, 42)}`,
+      conceptTag: `Secondary Profit Sink · Ch ${config.chapterNumber}.3`,
+      bullets: [
+        `💛 [hl]Reclaimed Stream:[/hl] ${bp1.potentialByproducts.slice(0, 3).join(', ')} (${bp1.weightWasteStatistic}).`,
+        `💛 [hl]Kitchen Science:[/hl] ${trimSentence(r1.scientificNote, 125)}`,
+        `💛 [hl]Execution Steps:[/hl] ${trimSentence(r1.method.slice(0, 2).join(' '), 130)}`,
+        `💛 [hl]Line Pro Tip:[/hl] ${trimSentence(r1.chefTips, 115)}`,
+      ],
+      visualImage: r1.image || bp1.image || config.heroImages[0],
+      visualCaption: `Secondary sink: ${bp1Short} transformed into ${r1.category}.`,
+      keyMetricOrFormula: {
+        label: 'Lab 2 Batch Yield',
+        value: r1.yieldAmount,
+        subtext: trimSentence(bp1.easyTip, 75),
+      },
+    },
+  ];
+
+  const r0Ings = r0.ingredients
+    .slice(0, 3)
+    .map((ing) => `${ing.amount} ${ing.item}`)
+    .join(', ');
+  const r1Ings = r1.ingredients
+    .slice(0, 3)
+    .map((ing) => `${ing.amount} ${ing.item}`)
+    .join(', ');
+
+  const part3: MicroLessonBundle = {
+    id: `${config.id}-p3`,
+    parentChapterNumber: config.chapterNumber,
+    parentChapterTitle: config.title,
+    partIndex: 3,
+    partLabel: 'Kitchen Lab',
+    episodeTitle: `${config.chapterNumber}.3 Kitchen Lab: ${bp0Short} & ${bp1Short} Money-Makers`,
+    chefHook: `Two real scrap-to-menu builds in under 3 minutes — pure flavor, zero bin waste.`,
+    durationSeconds: part3Duration,
+    slides: part3Slides,
+    resources: sharedResources,
+    transcript: buildTimedTranscript(
+      [
+        {
+          slideIndex: 0,
+          text: `Alright Chef, knives out — this is the fun part. Under three minutes to turn two everyday prep scraps into high-margin flavor bombs.`,
+        },
+        {
+          slideIndex: 0,
+          text: `First up: ${bp0Short}. Most kitchens throw away ${bp0.potentialByproducts.slice(0, 3).join(', ')} — ${bp0.weightWasteStatistic}. That is cash going straight into the trash.`,
+        },
+        {
+          slideIndex: 0,
+          text: `Instead, build ${r0Short}. Pull ${r0Ings} on your station. Here is the chef trick: ${trimSentence(bp0.easyTip, 150)}`,
+        },
+        {
+          slideIndex: 0,
+          text: `${trimSentence(r0.method[0] || '', 160)} ${trimSentence(r0.chefTips, 140)}`,
+        },
+        {
+          slideIndex: 1,
+          text: `Now swing to slide two for Line Build number two: ${bp1Short}.`,
+        },
+        {
+          slideIndex: 1,
+          text: `Take those clean ${bp1.potentialByproducts.slice(0, 2).join(' and ')} trims with ${r1Ings} and fire ${r1Short} — full batch yield ${r1.yieldAmount}.`,
+        },
+        {
+          slideIndex: 1,
+          text: `Why does this punch so hard on the palate? ${trimSentence(r1.scientificNote, 175)}`,
+        },
+        {
+          slideIndex: 1,
+          text: `Final chef note: ${trimSentence(r1.chefTips, 150)} Try the Bin-or-Bank call now, then let us wrap with a 2-minute shift drill in Part 4.`,
+        },
+      ],
+      part3Duration,
+      part3Slides.length - 1
+    ),
+    studyMaterial: sharedStudyMaterial,
+    challenges: [
+      {
+        id: `${config.id}-p3-ch1`,
+        triggerPercent: 0.50,
+        badgeLabel: 'Bin or Bank?',
+        prompt: `Prep crew just handed you a full 6th-pan of clean ${bp0Short} trims (${bp0.potentialByproducts[0] || 'trimmings'}). What is the Chef's Call?`,
+        scenarioContext: `Mid-shift prep rush — 30 seconds to decide whether this hits the bin or boosts food cost.`,
+        options: p3ChallengeOpts.options,
+        correctIndex: p3ChallengeOpts.correctIndex,
+        chefFeedbackRight: `Boom, Chef! Banking ${bp0Short} into ${r0Short} recovers ${r0.yieldAmount} of pure menu value.`,
+        chefFeedbackWrong: `Never bin flavor you already paid for, Chef! Convert clean ${bp0Short} into ${r0Short} (${r0.yieldAmount}).`,
+        xpReward: 35,
+      },
+    ],
+    flashcards: [
+      {
+        id: `${config.id}-p3-fc1`,
+        frontTag: 'Scrap → Dish #1',
+        frontPrompt: `Best menu sink for ${bp0Short} (${bp0.potentialByproducts[0] || 'trims'})?`,
+        backAnswer: `${r0Short} (Yield: ${r0.yieldAmount})`,
+        proTip: bp0.easyTip,
+      },
+      {
+        id: `${config.id}-p3-fc2`,
+        frontTag: 'Scrap → Dish #2',
+        frontPrompt: `Best menu sink for ${bp1Short} (${bp1.potentialByproducts[0] || 'trims'})?`,
+        backAnswer: `${r1Short} (Yield: ${r1.yieldAmount})`,
+        proTip: r1.chefTips,
+      },
+      {
+        id: `${config.id}-p3-fc3`,
+        frontTag: 'Flavor Science',
+        frontPrompt: `Why do ${bp0Short} trims pack so much culinary value?`,
+        backAnswer: trimSentence(bp0.scientificMechanism, 145),
+        proTip: `Extra sinks: ${bp0.culinaryApplications.slice(0, 2).join(' · ')}.`,
+      },
+    ],
+    saveOrScrapDeck: makeSaveOrScrap(3),
+    tonightShiftMoves: [
+      `Save clean ${bp0Short} (${bp0.potentialByproducts[0] || 'trims'}) in a labeled 1/6 pan during prep.`,
+      `Test a small batch of ${r0Short} for family meal or tasting special.`,
+      `Show one commis the ${bp1Short} recovery hack during afternoon prep.`,
+    ],
+  };
+
+  // =========================================================================
+  // EPISODE 4: SHIFT SOP, CRISIS RESCUE & EXAM READY (~2m 10s = 130s)
+  // =========================================================================
+  const part4Duration = 130; // 2:10
+  const p4ChallengeOpts = arrangeThreeOptions(
+    cm2.correctiveAction,
+    `Ignore the drift tonight and hope tomorrow's morning shift fixes it`,
+    `Serve it anyway without logging a corrective action on the station sheet`,
+    config.chapterNumber * 11 + 4
+  );
+
+  const part4Slides: BuiltSlideSpec[] = [
+    {
+      id: `${config.id}-p4-s1`,
+      slideNumber: 1,
+      title: `Shift Rescue: Fixing Drift on the Pass`,
+      conceptTag: `HACCP & Crisis Drill · Ch ${config.chapterNumber}.4`,
+      bullets: [
+        `💛 [hl]Watch ${cm2.parameter}:[/hl] Hold at ${cm2.targetRange} (${cm2.measurementTool}).`,
+        `💛 [hl]Instant Fix:[/hl] ${cm2.correctiveAction}`,
+        `💛 [hl]Watch ${cm3.parameter}:[/hl] Hold at ${cm3.targetRange} (${cm3.measurementTool}).`,
+        `💛 [hl]Instant Fix:[/hl] ${cm3.correctiveAction}`,
+      ],
+      visualImage: config.heroImages[4],
+      visualCaption: `Rapid corrective actions to protect safety, flavor, and yield.`,
+      keyMetricOrFormula: {
+        label: 'Critical Lock',
+        value: cm2.targetRange.slice(0, 22),
+        subtext: cm2.parameter,
+      },
+    },
+    {
+      id: `${config.id}-p4-s2`,
+      slideNumber: 2,
+      title: `60-Second Shift Closeout & Section Exam Prep`,
+      conceptTag: `Brigade Standard · Ch ${config.chapterNumber}.4`,
+      bullets: [
+        `💛 [hl]Closeout 1:[/hl] ${cleanText(config.sopChecklist[0] || 'Tare-weigh and log recovered trim weight.')}`,
+        `💛 [hl]Closeout 2:[/hl] ${cleanText(config.sopChecklist[1] || 'Day-dot, seal, and chill secondary vessels to 1–4°C.')}`,
+        `💛 [hl]Closeout 3:[/hl] ${cleanText(config.sopChecklist[2] || 'Hand off clean trim ledger to the next shift.')}`,
+        `💛 [hl]Next Milestone:[/hl] Finish Section ${config.sectionNumber} & pass the 10-question exam (≥ 37%).`,
+      ],
+      visualImage: config.heroImages[0],
+      visualCaption: `Chapter ${config.chapterNumber} end-of-shift checklist and exam readiness.`,
+      keyMetricOrFormula: {
+        label: 'Section Exam Pass',
+        value: '≥ 37% Score',
+        subtext: `Unlocks Section ${Math.min(12, config.sectionNumber + 1)} & counts toward Zero Wastz Certificate`,
+      },
+    },
+  ];
+
+  const part4: MicroLessonBundle = {
+    id: `${config.id}-p4`,
+    parentChapterNumber: config.chapterNumber,
+    parentChapterTitle: config.title,
+    partIndex: 4,
+    partLabel: 'Shift Drill',
+    episodeTitle: `${config.chapterNumber}.4 Shift Rescue, SOP & Speed Wrap (${shortTopic})`,
+    chefHook: `Two minutes to lock in your shift-close SOPs and crush the Section ${config.sectionNumber} quiz.`,
+    durationSeconds: part4Duration,
+    slides: part4Slides,
+    resources: sharedResources,
+    transcript: buildTimedTranscript(
+      [
+        {
+          slideIndex: 0,
+          text: `Final two minutes on Chapter ${config.chapterNumber}, Chef! Let us make sure this sticks during Friday night chaos, not just on paper.`,
+        },
+        {
+          slideIndex: 0,
+          text: `First crisis check: ${cm2.parameter} must hold at ${cm2.targetRange}. The second you spot drift on your ${cm2.measurementTool}, do not hesitate — ${cm2.correctiveAction}`,
+        },
+        {
+          slideIndex: 0,
+          text: `Second crisis check: ${cm3.parameter} stays at ${cm3.targetRange}. If it slips, execute immediately: ${cm3.correctiveAction}`,
+        },
+        {
+          slideIndex: 1,
+          text: `Now slide two — your sixty-second shift closeout ritual before you hang up your apron.`,
+        },
+        {
+          slideIndex: 1,
+          text: `Step one: ${cleanText(config.sopChecklist[0] || 'Tare-weigh clean station trims.')} Step two: ${cleanText(config.sopChecklist[1] || 'Day-dot and chill every reclaimed container.')}`,
+        },
+        {
+          slideIndex: 1,
+          text: `Step three: ${cleanText(config.sopChecklist[2] || 'Verify zero plastic or grease entered clean trim bins.')} ${trimSentence(tm3?.content || '', 155)}`,
+        },
+        {
+          slideIndex: 1,
+          text: `That is Chapter ${config.chapterNumber} wrapped — fast, sharp, and built for real chefs. Knock out the Shift Rescue drill below, then roll right into the next micro-lesson or Section ${config.sectionNumber} exam!`,
+        },
+      ],
+      part4Duration,
+      part4Slides.length - 1
+    ),
+    studyMaterial: sharedStudyMaterial,
+    challenges: [
+      {
+        id: `${config.id}-p4-ch1`,
+        triggerPercent: 0.48,
+        badgeLabel: 'Shift Rescue',
+        prompt: `Alert on the pass! Your ${cm2.measurementTool} shows "${cm2.parameter}" has drifted outside ${cm2.targetRange}. What is your instant rescue move?`,
+        scenarioContext: `Peak service check — save the batch safely without stalling the kitchen.`,
+        options: p4ChallengeOpts.options,
+        correctIndex: p4ChallengeOpts.correctIndex,
+        chefFeedbackRight: `Sharp call, Chef! Immediate corrective action (${cm2.correctiveAction}) keeps standards airtight.`,
+        chefFeedbackWrong: `Careful, Chef — never let a spec slide! Always run the exact fix: ${cm2.correctiveAction}`,
+        xpReward: 30,
+      },
+    ],
+    flashcards: [
+      {
+        id: `${config.id}-p4-fc1`,
+        frontTag: 'Crisis Rescue #1',
+        frontPrompt: `Corrective action if ${cm2.parameter} drifts off ${cm2.targetRange}?`,
+        backAnswer: cm2.correctiveAction,
+        proTip: `Verify with ${cm2.measurementTool}.`,
+      },
+      {
+        id: `${config.id}-p4-fc2`,
+        frontTag: 'Crisis Rescue #2',
+        frontPrompt: `Corrective action if ${cm3.parameter} drifts off ${cm3.targetRange}?`,
+        backAnswer: cm3.correctiveAction,
+        proTip: `Verify with ${cm3.measurementTool}.`,
+      },
+      {
+        id: `${config.id}-p4-fc3`,
+        frontTag: 'Shift Closeout',
+        frontPrompt: `Top SOP habit before clocking out on ${shortTopic}?`,
+        backAnswer: cleanText(config.sopChecklist[0] || 'Tare-weigh, day-dot, and log shift trims.'),
+        proTip: cleanText(config.sopChecklist[1] || 'Chill reclaimed trims cleanly to 1–4°C.'),
+      },
+    ],
+    saveOrScrapDeck: makeSaveOrScrap(4),
+    tonightShiftMoves: [
+      cleanText(config.sopChecklist[2] || `Audit ${cm2.parameter} before dinner service starts.`),
+      cleanText(config.sopChecklist[3] || `Verify every trim container has a clear date & chef initials.`),
+      `Complete the Section ${config.sectionNumber} 10-question exam (≥ 37%) to unlock the next section.`,
+    ],
+  };
+
+  return [part1, part2, part3, part4];
+}
+
+// Legacy wrapper retained for compatibility
+export function buildExtensiveChapter(config: ChapterSeedConfig): BuiltLectureBundle {
+  const parts = buildMicroLessonsForChapter(config);
+  const first = parts[0];
   return {
-    durationSeconds: config.targetSeconds,
-    slides,
-    resources,
-    transcript,
-    studyMaterial,
+    durationSeconds: first.durationSeconds,
+    slides: first.slides,
+    resources: first.resources,
+    transcript: first.transcript,
+    studyMaterial: first.studyMaterial,
   };
 }

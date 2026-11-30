@@ -59,7 +59,7 @@ export const SurplusCoursesView: React.FC<SurplusCoursesViewProps> = ({
             Zero Waste Kitchen Courses &amp; Modules
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            Complete food waste prevention curriculum synthesized from 252 issues of &ldquo;The Zero Waste Kitchen&rdquo; by Dr. Chef Supritam Basu, PhD.
+            Built specifically for working chefs — short 2–3 minute no-fluff micro-lessons, interactive kitchen calls, and zero boring lectures from 252 issues of &ldquo;The Zero Waste Kitchen&rdquo; by Dr. Chef Supritam Basu, PhD.
           </p>
         </div>
       </div>
@@ -163,7 +163,7 @@ export const SurplusCoursesView: React.FC<SurplusCoursesViewProps> = ({
 
               <div className="absolute bottom-4 left-4 right-4 text-white">
                 <p className="text-xs text-blue-200 font-bold">{featuredCourse.instructor}, {featuredCourse.instructorCredentials}</p>
-                <p className="text-sm font-semibold text-white drop-shadow-xs">12 Sections · 24 Extensive Chapters · 252 Issues</p>
+                <p className="text-sm font-semibold text-white drop-shadow-xs">12 Sections · 96 Bite-Sized 2–3 Min Lessons · Interactive Drills</p>
               </div>
             </div>
 
@@ -224,9 +224,9 @@ export const SurplusCoursesView: React.FC<SurplusCoursesViewProps> = ({
             <div className="border-t border-slate-200 bg-slate-50/70 p-6 space-y-3">
               <div className="flex items-center justify-between mb-2">
                 <h4 className="font-extrabold text-slate-900 text-xs uppercase tracking-wider">
-                  12 Curriculum Sections · 24 Chapters (Issues #1–#252)
+                  12 Curriculum Sections · 96 Bite-Sized Micro-Lessons (2–3 Min Avg)
                 </h4>
-                <span className="text-xs font-mono text-slate-500">{COURSE_TOTAL_VIDEO_LABEL} Total Video</span>
+                <span className="text-xs font-mono tabular-nums text-slate-500">{COURSE_TOTAL_VIDEO_LABEL}</span>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

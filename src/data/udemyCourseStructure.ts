@@ -1,6 +1,9 @@
 import {
-  buildExtensiveChapter,
+  buildMicroLessonsForChapter,
   ChapterStudyMaterial,
+  ChefInteractiveChallenge,
+  ChefFlashcard,
+  SaveOrScrapCard,
 } from './extensiveCurriculumBuilder';
 import { SECTION_SEEDS_PART_1 } from './curriculumSeedsPart1';
 import { SECTION_SEEDS_PART_2 } from './curriculumSeedsPart2';
@@ -10,7 +13,14 @@ import {
   SectionQuiz,
 } from './sectionQuizBank';
 
-export type { QuizQuestion, SectionQuiz, ChapterStudyMaterial };
+export type {
+  QuizQuestion,
+  SectionQuiz,
+  ChapterStudyMaterial,
+  ChefInteractiveChallenge,
+  ChefFlashcard,
+  SaveOrScrapCard,
+};
 
 export interface PresentationSlide {
   id: string;
@@ -49,6 +59,10 @@ export interface CourseLectureItem {
   id: string;
   lectureNumber: number;
   globalChapterNumber: number;
+  parentChapterNumber: number;
+  parentChapterTitle: string;
+  partLabel: string;
+  chefHook: string;
   title: string;
   duration: string;
   durationSeconds: number;
@@ -56,6 +70,10 @@ export interface CourseLectureItem {
   resources: LectureResource[];
   transcript: NarrationLine[];
   studyMaterial: ChapterStudyMaterial;
+  challenges: ChefInteractiveChallenge[];
+  flashcards: ChefFlashcard[];
+  saveOrScrapDeck: SaveOrScrapCard[];
+  tonightShiftMoves: string[];
 }
 
 export interface UdemyCourseSection {
@@ -64,7 +82,7 @@ export interface UdemyCourseSection {
   title: string;
   subtitle: string;
   durationLabel: string;
-  lectures: CourseLectureItem[]; // Strictly 2 chapters per section
+  lectures: CourseLectureItem[]; // 8 bite-sized 2–3 min micro-lessons (2 chapters × 4 parts) per section
   quiz: SectionQuiz; // 10 quiz questions, 37% pass mark
 }
 
@@ -96,25 +114,40 @@ const ALL_SECTION_SEEDS = [...SECTION_SEEDS_PART_1, ...SECTION_SEEDS_PART_2].sor
   (a, b) => a.sectionNumber - b.sectionNumber
 );
 
+let runningGlobalEpisode = 0;
+
 export const UDEMY_ZERO_WASTE_SECTIONS: UdemyCourseSection[] = ALL_SECTION_SEEDS.map(
   (secSeed) => {
-    const builtLectures: CourseLectureItem[] = secSeed.chapters.map(
-      (chapSeed, lecIdx) => {
-        const bundle = buildExtensiveChapter(chapSeed);
-        return {
-          id: chapSeed.id,
-          lectureNumber: lecIdx + 1,
-          globalChapterNumber: chapSeed.chapterNumber,
-          title: chapSeed.title,
-          duration: formatClockDuration(bundle.durationSeconds),
-          durationSeconds: bundle.durationSeconds,
-          slides: bundle.slides,
-          resources: bundle.resources,
-          transcript: bundle.transcript,
-          studyMaterial: bundle.studyMaterial,
-        };
+    const builtLectures: CourseLectureItem[] = [];
+    let sectionLectureIdx = 0;
+
+    for (const chapSeed of secSeed.chapters) {
+      const microParts = buildMicroLessonsForChapter(chapSeed);
+      for (const part of microParts) {
+        sectionLectureIdx += 1;
+        runningGlobalEpisode += 1;
+        builtLectures.push({
+          id: part.id,
+          lectureNumber: sectionLectureIdx,
+          globalChapterNumber: runningGlobalEpisode,
+          parentChapterNumber: part.parentChapterNumber,
+          parentChapterTitle: part.parentChapterTitle,
+          partLabel: part.partLabel,
+          chefHook: part.chefHook,
+          title: part.episodeTitle,
+          duration: formatClockDuration(part.durationSeconds),
+          durationSeconds: part.durationSeconds,
+          slides: part.slides,
+          resources: part.resources,
+          transcript: part.transcript,
+          studyMaterial: part.studyMaterial,
+          challenges: part.challenges,
+          flashcards: part.flashcards,
+          saveOrScrapDeck: part.saveOrScrapDeck,
+          tonightShiftMoves: part.tonightShiftMoves,
+        });
       }
-    );
+    }
 
     const sectionSeconds = builtLectures.reduce(
       (sum, lec) => sum + lec.durationSeconds,
@@ -167,4 +200,3 @@ export {
 export type { StoredExamProgress, ExamUnlockStatus } from './examStatusUtils';
 
 export const COURSE_TOTAL_VIDEO_LABEL = formatCompactDuration(COURSE_TOTAL_VIDEO_SECONDS);
-

@@ -1,4 +1,4 @@
-export const COURSE_TOTAL_VIDEO_LABEL = '26h 00m';
+export const COURSE_TOTAL_VIDEO_LABEL = '3h 50m (2–3m Clips)';
 export const OVERALL_EXAM_PASSING_PERCENT = 37;
 export const SUPRITAMONE_EXAM_PROGRESS_KEY = 'supritamone_exam_progress_v1';
 

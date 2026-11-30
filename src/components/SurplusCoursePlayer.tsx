@@ -51,7 +51,9 @@ import {
   Trash2,
   CheckSquare,
   Square,
-  FlaskConical
+  FlaskConical,
+  Zap,
+  Flame
 } from 'lucide-react';
 import { 
   UDEMY_ZERO_WASTE_SECTIONS, 
@@ -59,6 +61,7 @@ import {
   CourseLectureItem, 
   SectionQuiz,
   PresentationSlide,
+  ChefInteractiveChallenge,
   COURSE_TOTAL_VIDEO_SECONDS,
   COURSE_TOTAL_CHAPTERS,
   COURSE_TOTAL_QUIZZES,
@@ -70,6 +73,13 @@ import {
   formatCompactDuration,
   loadStoredExamProgress
 } from '../data/udemyCourseStructure';
+import {
+  MidVideoChefChallengeOverlay,
+  ChefInteractivePlayPanel,
+  loadChefInteractiveProgress,
+  saveChefInteractiveProgress,
+  ChefInteractiveProgress,
+} from './ChefInteractiveDeck';
 import {
   audioNarrator,
   tokenizeTextIntoWords,
@@ -158,8 +168,25 @@ export const SurplusCoursePlayer: React.FC<SurplusCoursePlayerProps> = ({
   const [isQuizMode, setIsQuizMode] = useState<boolean>(initialResumeSnapshot.isQuizMode);
   const [autoResumeEnabled, setAutoResumeEnabled] = useState<boolean>(initialResumeSnapshot.autoResumeEnabled);
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(true);
-  const [activeTab, setActiveTab] = useState<'overview' | 'study' | 'qa' | 'notes' | 'announcements' | 'reviews' | 'search' | 'tools'>('overview');
+  const [activeTab, setActiveTab] = useState<'drills' | 'overview' | 'study' | 'qa' | 'notes' | 'announcements' | 'reviews' | 'search' | 'tools'>('drills');
   const [sidebarTab, setSidebarTab] = useState<'content' | 'ai'>('content');
+  const [chefProgress, setChefProgress] = useState<ChefInteractiveProgress>(() =>
+    loadChefInteractiveProgress()
+  );
+  const [activeChallenge, setActiveChallenge] = useState<ChefInteractiveChallenge | null>(null);
+  const triggeredChallengeIdsRef = useRef<Set<string>>(new Set());
+  const wasPlayingBeforeChallengeRef = useRef<boolean>(false);
+
+  const updateChefProgress = useCallback(
+    (updater: (prev: ChefInteractiveProgress) => ChefInteractiveProgress) => {
+      setChefProgress((prev) => {
+        const next = updater(prev);
+        saveChefInteractiveProgress(next);
+        return next;
+      });
+    },
+    []
+  );
   const [checkedSops, setCheckedSops] = useState<Set<string>>(() => {
     if (typeof window === 'undefined') return new Set();
     try {
@@ -911,6 +938,83 @@ export const SurplusCoursePlayer: React.FC<SurplusCoursePlayerProps> = ({
     return () => clearInterval(interval);
   }, [isPlaying, isMuted, isQuizMode, activeSentenceIdx, sentenceDurations, currentTranscript, resolveSlideForSentence]);
 
+  // Mid-video interactive "Chef's Call" trigger (pauses seamlessly at checkpoint & resumes from exact spot)
+  useEffect(() => {
+    if (!isPlaying || isQuizMode || activeChallenge) return;
+    const challenges = currentLecture.challenges || [];
+    if (challenges.length === 0 || totalDurationSeconds <= 5) return;
+
+    for (const ch of challenges) {
+      if (triggeredChallengeIdsRef.current.has(ch.id)) continue;
+      const triggerSec = ch.triggerPercent * totalDurationSeconds;
+      if (currentTimeSeconds >= triggerSec && currentTimeSeconds <= triggerSec + 6) {
+        triggeredChallengeIdsRef.current.add(ch.id);
+        wasPlayingBeforeChallengeRef.current = true;
+        manualStopRef.current = true;
+        clearAutoplayTimer();
+        setIsPlaying(false);
+        isPlayingRef.current = false;
+        if (audioNarrator.getIsSpeaking()) {
+          audioNarrator.pause();
+        } else {
+          audioNarrator.stop();
+        }
+        persistCurrentProgress(true);
+        audioNarrator.playSound('checkpoint');
+        setActiveChallenge(ch);
+        break;
+      }
+    }
+  }, [
+    isPlaying,
+    isQuizMode,
+    activeChallenge,
+    currentLecture,
+    currentTimeSeconds,
+    totalDurationSeconds,
+    clearAutoplayTimer,
+    persistCurrentProgress,
+  ]);
+
+  const handleLaunchChallengeInPlayer = useCallback(
+    (challenge: ChefInteractiveChallenge) => {
+      wasPlayingBeforeChallengeRef.current = isPlayingRef.current;
+      if (isPlayingRef.current) {
+        manualStopRef.current = true;
+        clearAutoplayTimer();
+        setIsPlaying(false);
+        isPlayingRef.current = false;
+        if (audioNarrator.getIsSpeaking()) {
+          audioNarrator.pause();
+        } else {
+          audioNarrator.stop();
+        }
+        persistCurrentProgress(true);
+      }
+      audioNarrator.playSound('checkpoint');
+      setActiveChallenge(challenge);
+      if (videoContainerRef.current) {
+        videoContainerRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    },
+    [clearAutoplayTimer, persistCurrentProgress]
+  );
+
+  const handleResumeAfterChallenge = useCallback(() => {
+    setActiveChallenge(null);
+    if (wasPlayingBeforeChallengeRef.current) {
+      wasPlayingBeforeChallengeRef.current = false;
+      manualStopRef.current = false;
+      setIsPlaying(true);
+      isPlayingRef.current = true;
+      if (!isMutedRef.current && audioNarrator.getIsSpeaking() && audioNarrator.getIsPaused()) {
+        audioNarrator.resume();
+      } else {
+        playSentence(activeSentenceIdxRef.current, currentTimeSecondsRef.current);
+      }
+    }
+  }, [playSentence]);
+
   // Unified seek helper (keeps timeline, slide, captions, and audio locked together)
   const seekToTime = useCallback((targetSeconds: number, forcePlay?: boolean) => {
     audioNarrator.unlockOnUserGesture();
@@ -1037,6 +1141,7 @@ export const SurplusCoursePlayer: React.FC<SurplusCoursePlayerProps> = ({
     setSentenceElapsed(nextElapsed);
     setActiveWordIndex(-1);
     setOpenResourceMenuId(null);
+    setActiveChallenge(null);
   };
 
   // Select Quiz for a section
@@ -1054,6 +1159,7 @@ export const SurplusCoursePlayer: React.FC<SurplusCoursePlayerProps> = ({
     setQuizSubmitted(false);
     setQuizResultScore(null);
     setOpenResourceMenuId(null);
+    setActiveChallenge(null);
   };
 
   // Check if a section is unlocked
@@ -1699,7 +1805,7 @@ export const SurplusCoursePlayer: React.FC<SurplusCoursePlayerProps> = ({
                 </div>
 
                 {/* 3. CENTER BIG PLAY BUTTON OR TRANSIENT CLICK FEEDBACK */}
-                {!isPlaying && (
+                {!isPlaying && !activeChallenge && (
                   <div className="z-20 flex flex-col items-center gap-2.5">
                     <button
                       onClick={(e) => {
@@ -1730,6 +1836,28 @@ export const SurplusCoursePlayer: React.FC<SurplusCoursePlayerProps> = ({
                       </div>
                     )}
                   </div>
+                )}
+
+                {/* 3B. MID-VIDEO INTERACTIVE CHEF'S CALL CHALLENGE OVERLAY */}
+                {activeChallenge && (
+                  <MidVideoChefChallengeOverlay
+                    challenge={activeChallenge}
+                    alreadySolved={chefProgress.solvedChallengeIds.includes(activeChallenge.id)}
+                    onComplete={(isCorrect, xpEarned) => {
+                      updateChefProgress((prev) => {
+                        const nextSolved = isCorrect && !prev.solvedChallengeIds.includes(activeChallenge.id)
+                          ? [...prev.solvedChallengeIds, activeChallenge.id]
+                          : prev.solvedChallengeIds;
+                        return {
+                          ...prev,
+                          xp: prev.xp + xpEarned,
+                          streak: isCorrect ? prev.streak + 1 : 0,
+                          solvedChallengeIds: nextSolved,
+                        };
+                      });
+                    }}
+                    onResume={handleResumeAfterChallenge}
+                  />
                 )}
 
                 {isPlaying && clickFeedback && (
@@ -1809,15 +1937,33 @@ export const SurplusCoursePlayer: React.FC<SurplusCoursePlayerProps> = ({
                     onDoubleClick={(e) => e.stopPropagation()}
                     className="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black via-black/90 to-transparent p-2 pt-6 z-20 flex flex-col gap-1.5 opacity-95 hover:opacity-100 transition-opacity cursor-default"
                   >
-                    {/* Dark green scrubber bar */}
+                    {/* Dark green scrubber bar with interactive Chef's Call marker */}
                     <div
                       onClick={handleSeek}
-                      className="w-full bg-white/20 hover:bg-white/30 h-1 hover:h-1.5 rounded-full overflow-hidden cursor-pointer transition-all relative"
+                      className="w-full bg-white/20 hover:bg-white/30 h-1.5 hover:h-2 rounded-full cursor-pointer transition-all relative"
                     >
                       <div 
                         className="bg-[#16a34a] h-full rounded-full transition-all duration-100"
                         style={{ width: `${(currentTimeSeconds / totalDurationSeconds) * 100}%` }}
                       />
+                      {(currentLecture.challenges || []).map((ch) => {
+                        const solved = chefProgress.solvedChallengeIds.includes(ch.id);
+                        return (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleLaunchChallengeInPlayer(ch);
+                            }}
+                            title={`Interactive ${ch.badgeLabel} Challenge (${solved ? 'Completed' : 'Tap to Play'})`}
+                            style={{ left: `${Math.round(ch.triggerPercent * 100)}%` }}
+                            className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full border border-slate-950 transition-transform hover:scale-125 cursor-pointer ${
+                              solved ? 'bg-emerald-400' : 'bg-amber-400'
+                            }`}
+                          />
+                        );
+                      })}
                     </div>
 
                     {/* Buttons Row */}
@@ -2017,6 +2163,27 @@ export const SurplusCoursePlayer: React.FC<SurplusCoursePlayerProps> = ({
                           )}
                         </div>
 
+                        {/* Interactive Chef's Call Trigger Button */}
+                        {currentLecture.challenges && currentLecture.challenges.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleLaunchChallengeInPlayer(currentLecture.challenges[0])}
+                            className={`text-[11px] font-bold px-2 py-0.5 rounded transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
+                              chefProgress.solvedChallengeIds.includes(currentLecture.challenges[0].id)
+                                ? 'bg-emerald-900/80 text-emerald-300 border border-emerald-500/40'
+                                : 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-400/40'
+                            }`}
+                            title="Play mid-video interactive Chef's Call challenge"
+                          >
+                            <Zap className="w-3 h-3" />
+                            <span className="hidden sm:inline">
+                              {chefProgress.solvedChallengeIds.includes(currentLecture.challenges[0].id)
+                                ? 'Call Nailed'
+                                : "Chef's Call"}
+                            </span>
+                          </button>
+                        )}
+
                         {/* Closed Captions CC */}
                         <button
                           onClick={() => setShowCaptions(prev => !prev)}
@@ -2200,6 +2367,7 @@ export const SurplusCoursePlayer: React.FC<SurplusCoursePlayerProps> = ({
 
             {/* Tab Links */}
             {([
+              { id: 'drills', label: 'Chef Drills' },
               { id: 'overview', label: 'Overview' },
               { id: 'study', label: 'Study Guide & SOPs' },
               { id: 'qa', label: 'Q&A' },
@@ -2210,13 +2378,14 @@ export const SurplusCoursePlayer: React.FC<SurplusCoursePlayerProps> = ({
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`py-3.5 text-xs sm:text-sm font-bold tracking-tight whitespace-nowrap transition-colors relative cursor-pointer ${
+                className={`py-3.5 text-xs sm:text-sm font-bold tracking-tight whitespace-nowrap transition-colors relative cursor-pointer flex items-center gap-1.5 ${
                   activeTab === tab.id
                     ? 'text-slate-900 border-b-2 border-slate-900'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {tab.label}
+                {tab.id === 'drills' && <Zap className="w-3.5 h-3.5 text-amber-600" />}
+                <span>{tab.label}</span>
               </button>
             ))}
 
@@ -2230,17 +2399,40 @@ export const SurplusCoursePlayer: React.FC<SurplusCoursePlayerProps> = ({
             >
               Learning tools
             </button>
+
+            <div className="ml-auto hidden lg:flex items-center gap-2 text-xs text-slate-600 font-mono tabular-nums whitespace-nowrap pl-4">
+              <Flame className="w-3.5 h-3.5 text-amber-600" />
+              <span className="font-bold text-slate-900">{chefProgress.xp} XP</span>
+              <span className="text-slate-300" aria-hidden="true">·</span>
+              <span>{chefProgress.streak} streak</span>
+            </div>
           </div>
 
           {/* TAB CONTENT PANELS */}
           <div className="p-4 sm:p-6 lg:p-8 space-y-8 flex-1 bg-white text-slate-900">
+            {/* TAB 0: INTERACTIVE CHEF DRILLS & MINI-GAMES */}
+            {activeTab === 'drills' && (
+              <ChefInteractivePlayPanel
+                lectureId={currentLecture.id}
+                lectureTitle={currentLecture.title}
+                chefHook={currentLecture.chefHook}
+                challenges={currentLecture.challenges || []}
+                flashcards={currentLecture.flashcards || []}
+                saveOrScrapDeck={currentLecture.saveOrScrapDeck || []}
+                tonightShiftMoves={currentLecture.tonightShiftMoves || []}
+                progress={chefProgress}
+                onUpdateProgress={updateChefProgress}
+                onLaunchChallengeInPlayer={handleLaunchChallengeInPlayer}
+              />
+            )}
+
             {/* TAB 1: OVERVIEW (Matching Image 7 & 8) */}
             {activeTab === 'overview' && (
               <div className="space-y-8 max-w-4xl">
                 {/* Course Headline */}
                 <div>
                   <h2 className="text-xl sm:text-2xl font-bold text-slate-900 leading-snug">
-                    Lead any kitchen to zero waste: master chef training, scrap recovery formulas, fermentation kinetics, circular menu engineering
+                    Built specifically for chefs: short 2–3 minute no-fluff micro-lessons, interactive kitchen calls, scrap recovery &amp; zero-waste discipline
                   </h2>
 
                   {/* Rating & Video Timing row (Image 2: second part removed, exact total video timing shown) */}
@@ -2385,14 +2577,24 @@ export const SurplusCoursePlayer: React.FC<SurplusCoursePlayerProps> = ({
                       <span className="font-bold text-slate-900">{COURSE_TOTAL_QUESTIONS} (10 per Quiz)</span>
                     </div>
                     <div>
-                      <span className="text-slate-500 block">Lectures:</span>
-                      <span className="font-bold text-slate-900">{COURSE_TOTAL_CHAPTERS} Chapters</span>
+                      <span className="text-slate-500 block">Micro-Lessons:</span>
+                      <span className="font-bold text-slate-900">{COURSE_TOTAL_CHAPTERS} Clips (2–3 min avg)</span>
                     </div>
                     <div>
                       <span className="text-slate-500 block">Video:</span>
-                      <span className="font-bold text-slate-900">{courseTotalVideoLabel} total</span>
+                      <span className="font-bold text-slate-900">{courseTotalVideoLabel} · Zero Fluff</span>
                     </div>
                   </div>
+                </div>
+
+                {/* Built for Chefs — Why 2–3 Minute Micro-Lessons Work */}
+                <div className="p-5 rounded-xl border border-slate-200 bg-slate-50 space-y-2.5">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Why These Videos Are 2–3 Minutes (Built for Working Chefs)
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                    Most online courses are boring because they are built like academic lectures — not for working chefs. Every chapter here is broken into fast 2–3 minute pieces with zero fluff, zero unnecessary filler, and hands-on interactive kitchen drills so you can finish an episode between prep and service and apply it on the line tonight.
+                  </p>
                 </div>
 
                 {/* Certificates section (Locked until overall total exam >= 37% passed) */}
@@ -3157,9 +3359,11 @@ export const SurplusCoursePlayer: React.FC<SurplusCoursePlayerProps> = ({
                                   </h4>
 
                                   <div className="flex items-center justify-between text-[11px] text-emerald-200/75">
-                                    <span className="flex items-center gap-1 font-mono">
+                                    <span className="flex items-center gap-1.5 font-mono tabular-nums">
                                       <Play className="w-3 h-3 fill-current text-emerald-300" />
-                                      {formatClockDuration(getExactLectureSeconds(lecture))}
+                                      <span>{formatClockDuration(getExactLectureSeconds(lecture))}</span>
+                                      <span className="text-emerald-400/50" aria-hidden="true">·</span>
+                                      <span className="font-sans text-emerald-300/90">{lecture.partLabel}</span>
                                     </span>
 
                                     {/* Resources Button */}

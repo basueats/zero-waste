@@ -225,8 +225,8 @@ export const SurplusHeader: React.FC<SurplusHeaderProps> = ({
                     <div className="flex items-start gap-2.5 p-2 bg-neutral-50 rounded-lg border border-neutral-100">
                       <div className="w-1.5 h-1.5 rounded-full bg-emerald-600 mt-1.5 shrink-0" />
                       <div>
-                        <p className="font-semibold text-neutral-900">26h 00m Chef Diploma Curriculum Ready</p>
-                        <p className="text-neutral-500 text-[11px] mt-0.5">All 12 sections &amp; 24 chapters active with synchronized studio audio.</p>
+                        <p className="font-semibold text-neutral-900">96 Bite-Sized Chef Micro-Lessons Ready</p>
+                        <p className="text-neutral-500 text-[11px] mt-0.5">2–3 min no-fluff videos with interactive Chef&apos;s Call drills &amp; studio audio.</p>
                       </div>
                     </div>
                     <div className="flex items-start gap-2.5 p-2 hover:bg-neutral-50 rounded-lg">
@@ -298,7 +298,7 @@ export const SurplusHeader: React.FC<SurplusHeaderProps> = ({
                     }}
                     className="w-full text-left px-3 py-2 hover:bg-neutral-50 text-neutral-700 cursor-pointer"
                   >
-                    Zero Waste Kitchen Course (26h)
+                    Zero Waste Kitchen Course (2–3m Clips)
                   </button>
                   <button
                     onClick={() => {

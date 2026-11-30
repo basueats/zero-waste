@@ -707,7 +707,7 @@ export default function App() {
         : `Your ${authUser.planTitle || 'Membership Plan'} period has finished — All Academy features are automatically locked. Renew below to restore access.`);
 
     const lockedModules = [
-      { title: '26h Zero Waste Kitchen Course', desc: '12 modules, 24 narrated chapters & section exams' },
+      { title: 'Zero Waste Kitchen Course', desc: '12 sections, 96 bite-sized 2–3 min interactive chef clips & exams' },
       { title: '500+ Recipe & Byproduct Library', desc: 'Rind, stem, bone & peel repurposing database' },
       { title: 'Live Kitchen Waste Calculator', desc: 'Food cost recovery & GP% impact simulator' },
       { title: 'Executive Culinary Newsletters', desc: 'Weekly waste-reduction briefs & station playbooks' },
